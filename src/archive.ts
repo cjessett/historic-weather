@@ -321,8 +321,23 @@ export async function load(
     );
     return { ...domain, a, b };
   }
-  const rain = await parallel(layer === "rain6" ? 6 : 24, 4, (j) =>
-    region(era + "total_precipitation/" + (hour - j) + ".0.0", 0, signal),
-  );
-  return { ...domain, a: accumulate(rain) };
+  // Rolling totals share three six-hour blocks with the adjacent timestamp.
+  const rain = await parallel(layer === "rain6" ? 1 : 4, 1, async (i) => {
+    const end = hour - i * 6;
+    if (!rainBlocks.has(end)) {
+      const hours = await parallel(6, 4, (j) =>
+        region(era + "total_precipitation/" + (end - j) + ".0.0", 0, signal),
+      );
+      if (rainBlocks.size >= 28)
+        rainBlocks.delete(rainBlocks.keys().next().value!);
+      rainBlocks.set(end, accumulate(hours));
+    }
+    return rainBlocks.get(end)!;
+  });
+  if (rain.length === 1) return { ...domain, a: rain[0] };
+  return {
+    ...domain,
+    a: rain[0].map((value, i) => value + rain[1][i] + rain[2][i] + rain[3][i]),
+  };
 }
+const rainBlocks = new Map<number, Float32Array>();

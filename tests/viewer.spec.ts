@@ -135,3 +135,42 @@ for (const width of [390, 1280]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("preload setting persists and ready neighbors survive an archive outage", async ({
+  page,
+}) => {
+  await mockArchive(page);
+  await page.goto("./?t=2023-01-09T18:00Z");
+  await expect(page.locator(".cached .ready")).toHaveCount(8);
+  await page.getByLabel("About the data").click();
+  await page.getByLabel("Preload nearby frames").selectOption("low");
+  await page.getByLabel("Close").click();
+  await page.route("**/storm/**", (r) => r.abort());
+  await page.getByLabel("Previous six hours").click();
+  await expect(page.getByLabel("UTC time")).toHaveValue("12");
+  await expect(page.locator(".status")).toHaveCount(0);
+  await page.unroute("**/storm/**");
+  await page.reload();
+  await expect(page.locator(".cached .ready")).toHaveCount(1);
+  await expect(page.getByLabel("Preload nearby frames")).toHaveValue("low");
+});
+
+test("all ERA5 preloads wind and both precipitation totals before switching", async ({
+  page,
+}) => {
+  await mockArchive(page);
+  await page.addInitScript(() => localStorage.setItem("isobar-buffer", "all"));
+  await page.goto("./?t=2023-01-09T18:00Z");
+  await expect(page.locator(".cached .ready")).toHaveCount(8);
+  await page.route("**/storm/**", (r) => r.abort());
+  for (const name of [
+    /10 m wind/,
+    /6-hour precipitation/,
+    /24-hour precipitation/,
+  ]) {
+    await page.locator(".layer").click();
+    await page.locator(".options").getByRole("button", { name }).click();
+    await expect(page.locator(".status")).toHaveCount(0);
+    await expect(page.locator(".layer")).toContainText(name);
+  }
+});

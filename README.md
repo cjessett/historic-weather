@@ -10,6 +10,12 @@ Explore the weather over the Northeast Pacific and North America from January 20
 
 Tap a location for a reading. Drag or pinch the map. Use the date picker, week controls, timeline, arrow keys and space bar. Playback advances in six-hour steps and loops over the seven-day window. Speed controls dwell time after each frame loads. The Share button copies the date, source, center, zoom and units.
 
+## Faster playback
+
+Open the info button to change **Preload nearby frames**. The default buffers eight six-hour steps before and after the selection on the current layer. Teal marks beneath the slider show which frames are ready. Near archive boundaries the window is shorter.
+
+Choose **All ERA5** to warm height, 10 m wind and both precipitation totals together. This can transfer hundreds of MB. HRRR and PARDIG preload separately when selected. **Low data** disables background neighbors and keeps the next playback frame. It is the initial setting when the browser reports data saver. Your choice stays on this browser. Up to 100 MB of compressed grid data is kept locally when browser storage is available. Clearing site data removes it.
+
 ## What it costs
 
 The public project runs on GitHub Pages with standard GitHub Actions runners. The current design needs no paid backend, map account, bucket, API keys or periodic backfill. Expected hosting cost is $0 at personal usage within service limits. Browsers request weather fields directly from Google Cloud and AWS. That can cost mobile data and takes longer on a cold cache. The storm pack is under 1 MB and ships with the site.

@@ -72,3 +72,31 @@ test("Blosc byte window and shuffled split streams decode just the requested byt
   assert.throws(() => decode(b.slice(0, 30)));
   assert.throws(() => span(d, -1, 4));
 });
+
+import { targets } from "../src/window.ts";
+test("buffer tracks direction, both two-day edges, and exact playback priority", () => {
+  for (const layer of ["wind", "rain6", "rain24", "height", "pardig", "hrrr"]) {
+    const plan = targets(layer, DEMO, 0, DEMO + 20 * STEP, -1, "active");
+    assert.equal(plan.length, 17);
+    assert.deepEqual(
+      plan.slice(0, 3).map((v) => v.t),
+      [DEMO, DEMO - STEP, DEMO + STEP],
+    );
+    assert.equal(Math.max(...plan.map((x) => x.t)), DEMO + 8 * STEP);
+    assert.equal(Math.min(...plan.map((x) => x.t)), DEMO - 8 * STEP);
+    assert.equal(targets(layer, DEMO, 0, DEMO, 1, "active").length, 9);
+    assert.equal(
+      targets(layer, DEMO, DEMO, DEMO + STEP, 1, "active").length,
+      2,
+    );
+  }
+  const all = targets("rain24", DEMO, 0, Infinity, -1, "all", DEMO + STEP);
+  assert.equal(all.length, 68);
+  assert.equal(new Set(all.map((v) => v.key)).size, 68);
+  assert.equal(all[1].t, DEMO + STEP);
+  assert.equal(targets("wind", DEMO, 0, Infinity, 1, "low").length, 1);
+  assert.equal(
+    targets("wind", DEMO, 0, Infinity, 1, "low", DEMO + STEP).length,
+    2,
+  );
+});

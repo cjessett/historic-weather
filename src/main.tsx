@@ -26,7 +26,6 @@ import {
   START,
   STEP,
   HOUR,
-  bundled,
   latest,
   type Layer,
   type Grid,
@@ -47,6 +46,8 @@ import {
   type View,
 } from "./map.ts";
 import "./style.css";
+import { fields, schedule } from "./buffer.ts";
+import { targets, type Mode } from "./window.ts";
 
 const qs = new URLSearchParams(location.search);
 const clamp = (v: number, min: number, max: number) =>
@@ -94,54 +95,31 @@ const initView = {
   k: clamp(numberParam("z", 1), 1, 12),
 };
 const opts = Object.keys(layers) as Layer[];
-const fields = new Map<string, Grid>();
+
 const sourceIcon = (l: Layer) =>
   windLayer(l) ? <Wind /> : l === "height" ? <Layers /> : <CloudRain />;
-const reader = new Worker(new URL("./reader.ts", import.meta.url), {
-  type: "module",
-});
-let job = 0;
-// Use one worker for the selected field and the next playback frame.
-// A late or cancelled response must never replace the selected observation.
-function requestField(
-  layer: Layer,
-  t: number,
-  ready: (grid: Grid) => void,
-  fail: (reason: string) => void,
-  delay = 0,
-) {
-  const id = ++job,
-    key = layer + t;
-  const timer = setTimeout(() => {
-    reader.onmessage = ({ data }) => {
-      if (data.id !== id || job !== id) return;
-      if (data.error) {
-        fail(data.error);
-        return;
-      }
-      // A full seven-day loop fits in memory for ERA5. Limit larger fields separately.
-      const cap = layer === "pardig" || layer === "hrrr" ? 12 : 28;
-      while (fields.size >= cap) fields.delete(fields.keys().next().value!);
-      fields.set(key, data.grid);
-      ready(data.grid);
-    };
-    reader.onerror = () => {
-      if (id === job) fail("Could not read this frame. Try reloading.");
-    };
-    reader.postMessage({
-      id,
-      layer,
-      t,
-      base: new URL("./", location.href).href,
-    });
-  }, delay);
-  return () => {
-    clearTimeout(timer);
-    if (id === job) {
-      job++;
-      reader.postMessage({ cancel: true });
-    }
-  };
+const prepared = new Map<Grid, ReturnType<typeof frame>>();
+function renderGrid(grid: Grid, l: Layer) {
+  const cached = prepared.get(grid);
+  if (cached) {
+    prepared.delete(grid);
+    prepared.set(grid, cached);
+    return cached;
+  }
+  const result = frame(grid, l);
+  if (prepared.size >= 5) prepared.delete(prepared.keys().next().value!);
+  prepared.set(grid, result);
+  return result;
+}
+function preference(): Mode {
+  try {
+    const saved = localStorage.getItem("isobar-buffer");
+    if (saved === "low" || saved === "all" || saved === "active") return saved;
+  } catch {}
+  return (navigator as Navigator & { connection?: { saveData: boolean } })
+    .connection?.saveData
+    ? "low"
+    : "active";
 }
 type Limits = Awaited<ReturnType<typeof latest>>;
 const estimatedLimits = {
@@ -200,13 +178,16 @@ function Viewer({
     [revision, retry] = useState(0),
     [playing, play] = useState(false),
     [speed, setSpeed] = useState(1);
-  const [loaded, setLoaded] = useState<{ key: string; grid: Grid }>(),
-    [boundaries, borders] = useState<number[][][]>([]);
+  const [mode, setMode] = useState<Mode>(preference);
+  const [version, refresh] = useState(0);
+  const previous = useRef(t),
+    direction = useRef(1);
+  const [boundaries, borders] = useState<number[][][]>([]);
   const [probe, setProbe] = useState<[number, number] | null>(null);
   const [first, windowStart] = useState(day(initialTime) - 12 * STEP);
   const [size, resize] = useState(0);
   const key = l + t,
-    grid = loaded?.key === key ? loaded.grid : null;
+    grid = fields.get(key) ?? null;
   const error = failure.key === key ? failure.reason : "";
   const min =
     l === "hrrr"
@@ -216,7 +197,7 @@ function Viewer({
         : START;
   const max = limits.last;
   const start = clamp(first, min, max - 27 * STEP);
-  const current = useMemo(() => (grid ? frame(grid, l) : null), [grid, l]);
+  const current = useMemo(() => (grid ? renderGrid(grid, l) : null), [grid, l]);
   const colors = palette(l);
   const jump = (time: number, recenter = false) => {
     play(false);
@@ -242,6 +223,8 @@ function Viewer({
     observer.observe(canvas.current!);
     return () => observer.disconnect();
   }, []);
+  const next = t >= start + 27 * STEP ? start : t + STEP;
+  const upcoming = fields.get(l + next);
   useEffect(() => {
     if (t < min || t > max) {
       jump(t, true);
@@ -249,54 +232,71 @@ function Viewer({
     }
     if (error) return;
     if (failure.key) setFailure({ key: "", reason: "" });
-    if (fields.has(key)) {
-      setLoaded({ key, grid: fields.get(key)! });
-      return;
-    }
-    return requestField(
+    if (t !== previous.current)
+      direction.current = Math.sign(t - previous.current);
+    previous.current = t;
+    const plan = targets(
       l,
       t,
-      (grid) => setLoaded({ key, grid }),
-      (reason) => {
-        setFailure({ key, reason });
-        play(false);
-      },
-      bundled(l, t) ? 0 : 130,
+      min,
+      max,
+      playing ? 1 : direction.current,
+      mode,
+      playing ? next : undefined,
     );
-  }, [l, t, revision, error, t < min || t > max]);
+    schedule(
+      plan,
+      playing ? 2 : 1,
+      limits.final,
+      () => refresh((n) => n + 1),
+      (failedKey, reason) => {
+        setFailure({ key: failedKey, reason });
+        play(false);
+        if (failedKey !== key) setT(next);
+      },
+    );
+  }, [
+    l,
+    t,
+    mode,
+    min,
+    max,
+    playing,
+    next,
+    limits.final,
+    revision,
+    error,
+    grid,
+  ]);
+  useEffect(() => {
+    if (!grid || mode === "low") return;
+    const neighbors = [
+      playing ? next : t + direction.current * STEP,
+      t - direction.current * STEP,
+    ];
+    const id = window.setTimeout(() => {
+      for (const time of neighbors) {
+        const near = fields.get(l + time);
+        if (near && !prepared.has(near)) {
+          renderGrid(near, l);
+          break;
+        }
+      }
+    }, 70);
+    return () => clearTimeout(id);
+  }, [version, grid, l, t, next, mode, playing]);
   useEffect(() => {
     setBuffering(false);
     if (!playing || !grid) return;
-    const next = t >= start + 27 * STEP ? start : t + STEP;
-    const nextKey = l + next;
-    let delayPassed = false;
-    function advance() {
-      if (!delayPassed) return;
-      const upcoming = fields.get(nextKey);
-      if (!upcoming) {
-        setBuffering(true);
-        return;
-      }
+    const timer = setTimeout(() => setBuffering(true), 900 / speed);
+    return () => clearTimeout(timer);
+  }, [playing, grid, t, speed, l]);
+  useEffect(() => {
+    if (playing && grid && buffering && upcoming) {
       setBuffering(false);
-      setLoaded({ key: nextKey, grid: upcoming });
       setT(next);
     }
-    const timer = setTimeout(() => {
-      delayPassed = true;
-      advance();
-    }, 900 / speed);
-    const cancel = fields.has(nextKey)
-      ? undefined
-      : requestField(l, next, advance, (reason) => {
-          play(false);
-          setT(next);
-          setFailure({ key: nextKey, reason });
-        });
-    return () => {
-      clearTimeout(timer);
-      cancel?.();
-    };
-  }, [playing, grid, speed, t, start, l]);
+  }, [playing, grid, buffering, upcoming, next]);
   useEffect(() => {
     const id = requestAnimationFrame(() =>
       draw(canvas.current!, current, boundaries, v),
@@ -613,7 +613,7 @@ function Viewer({
             </button>
           </>
         )}
-        {buffering && playing && (
+        {buffering && playing && !upcoming && (
           <div role="status" className="buffer card">
             Loading next frame…
           </div>
@@ -748,6 +748,18 @@ function Viewer({
                 "%,#dbe4eb 0)",
             }}
           />
+          <div
+            className="cached"
+            aria-label="Buffered frames"
+            title="Teal marks show frames ready to view"
+          >
+            {Array.from({ length: 28 }, (_, i) => (
+              <i
+                key={i}
+                className={fields.has(l + (start + i * STEP)) ? "ready" : ""}
+              />
+            ))}
+          </div>
         </div>
         <div className="weeks">
           <button
@@ -776,6 +788,29 @@ function Viewer({
           <X />
         </button>
         <h2>About Isobar</h2>
+        <label className="preload">
+          Preload nearby frames
+          <select
+            aria-label="Preload nearby frames"
+            value={mode}
+            onChange={(e) => {
+              const choice = e.target.value as Mode;
+              setMode(choice);
+              try {
+                localStorage.setItem("isobar-buffer", choice);
+              } catch {}
+            }}
+          >
+            <option value="active">Selected layer · ±8 frames</option>
+            <option value="all">All ERA5 · height, rain &amp; wind</option>
+            <option value="low">Low data · playback only</option>
+          </select>
+        </label>
+        <p>
+          Teal marks under the timeline show ready frames. Each side spans two
+          days. Loading all ERA5 layers includes 6-hour and 24-hour
+          precipitation and can use hundreds of MB. Choose low data on cellular.
+        </p>
         <p>
           Explore the Northeast Pacific and North America since 2016. The date
           picker uses UTC. Local times follow Pacific daylight saving rules.

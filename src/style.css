@@ -679,3 +679,28 @@ dialog a {
   white-space: nowrap;
   pointer-events: none;
 }
+.cached {
+  display: flex;
+  margin: 11px 3px 0;
+  gap: 2px;
+}
+.cached i {
+  flex: 1;
+  background: #dbe4eb;
+  height: 3px;
+  border-radius: 2px;
+}
+.cached .ready {
+  background: #078886;
+}
+.preload {
+  display: block;
+  font-weight: 600;
+}
+.preload select {
+  margin-top: 6px;
+  width: 100%;
+  border: 1px solid var(--line);
+  color: var(--teal);
+  padding: 0 6px;
+}

@@ -9,6 +9,7 @@ The canonical project is [cjessett/historic-weather](https://github.com/cjessett
 | Controls, date and share state | src/main.tsx, src/style.css | Phone, desktop, UTC midnight and Pacific date |
 | Colors, contours, vector arrows, projections | src/map.ts | Legend thresholds, coordinate inversion and map edges |
 | Public archive access | src/archive.ts, src/blosc.ts, src/reader.ts, docs/DATA.md | Run the independent values and a cold network check |
+| Frame preloading and storage | src/window.ts, src/buffer.ts, src/storage.ts, src/reader.ts | Check sliding boundaries, delayed navigation, low data, repeat visits and quota fallback |
 | Packaging reference data | scripts/fixtures.py and scripts/map.py | Check field order and regenerate with the specified environment |
 | Deployment | .github/workflows/pages.yml and playwright.config.ts | Check both test and pages jobs plus the live URL |
 | Outstanding work | docs/PLAN.md | Pick one scoped item and update the plan after validation |
