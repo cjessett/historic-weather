@@ -1,7 +1,8 @@
 import { load } from "./archive.ts";
 let controller: AbortController;
-self.onmessage = async ({ data: { id, layer, t, base, remote } }) => {
+self.onmessage = async ({ data: { id, layer, t, base, remote, cancel } }) => {
   controller?.abort();
+  if (cancel) return;
   const current = (controller = new AbortController());
   try {
     const grid = await load(layer, t, current.signal, base, remote);

@@ -98,6 +98,48 @@ const reader = new Worker(new URL("./reader.ts", import.meta.url), {
   type: "module",
 });
 let job = 0;
+// Use one worker for the selected field and the next playback frame.
+// A late or cancelled response must never replace the selected observation.
+function requestField(
+  layer: Layer,
+  t: number,
+  ready: (grid: Grid) => void,
+  fail: (reason: string) => void,
+  delay = 0,
+) {
+  const id = ++job,
+    key = layer + t;
+  const timer = setTimeout(() => {
+    reader.onmessage = ({ data }) => {
+      if (data.id !== id || job !== id) return;
+      if (data.error) {
+        fail(data.error);
+        return;
+      }
+      // A full seven-day loop fits in memory for ERA5. Limit larger fields separately.
+      const cap = layer === "pardig" || layer === "hrrr" ? 12 : 28;
+      while (fields.size >= cap) fields.delete(fields.keys().next().value!);
+      fields.set(key, data.grid);
+      ready(data.grid);
+    };
+    reader.onerror = () => {
+      if (id === job) fail("Could not read this frame. Try reloading.");
+    };
+    reader.postMessage({
+      id,
+      layer,
+      t,
+      base: new URL("./", location.href).href,
+    });
+  }, delay);
+  return () => {
+    clearTimeout(timer);
+    if (id === job) {
+      job++;
+      reader.postMessage({ cancel: true });
+    }
+  };
+}
 function App() {
   const cameraRef = useRef(initView);
   const canvas = useRef<HTMLCanvasElement>(null),
@@ -112,7 +154,8 @@ function App() {
   const [menu, setMenu] = useState(false),
     [us, setUs] = useState(qs.get("units") !== "metric"),
     [copied, setCopied] = useState(false);
-  const [error, setError] = useState(""),
+  const [failure, setFailure] = useState({ key: "", reason: "" }),
+    [buffering, setBuffering] = useState(false),
     [revision, retry] = useState(0),
     [playing, play] = useState(false),
     [speed, setSpeed] = useState(1);
@@ -123,6 +166,7 @@ function App() {
   const [size, resize] = useState(0);
   const key = l + t,
     grid = loaded?.key === key ? loaded.grid : null;
+  const error = failure.key === key ? failure.reason : "";
   const min =
     l === "hrrr"
       ? Date.UTC(2016, 7, 24)
@@ -165,53 +209,56 @@ function App() {
       jump(t, true);
       return;
     }
-    setError("");
+    if (error) return;
+    if (failure.key) setFailure({ key: "", reason: "" });
     if (fields.has(key)) {
       setLoaded({ key, grid: fields.get(key)! });
       return;
     }
-    const id = ++job;
-    const timer = setTimeout(
-      () => {
-        reader.onmessage = ({ data }) => {
-          if (id !== data.id || id !== job) return;
-          if (data.error) {
-            setError(data.error);
-            play(false);
-            return;
-          }
-          if (fields.size >= 12) fields.delete(fields.keys().next().value!);
-          fields.set(key, data.grid);
-          setLoaded({ key, grid: data.grid });
-        };
-        reader.onerror = () => {
-          if (id === job) {
-            setError("Could not read this frame. Try reloading.");
-            play(false);
-          }
-        };
-        reader.postMessage({
-          id,
-          layer: l,
-          t,
-          base: new URL("./", location.href).href,
-        });
+    return requestField(
+      l,
+      t,
+      (grid) => setLoaded({ key, grid }),
+      (reason) => {
+        setFailure({ key, reason });
+        play(false);
       },
       bundled(l, t) ? 0 : 130,
     );
-    return () => {
-      job++;
-      clearTimeout(timer);
-    };
-  }, [l, t, revision, t < min || t > max]);
+  }, [l, t, revision, error, t < min || t > max]);
   useEffect(() => {
+    setBuffering(false);
     if (!playing || !grid) return;
-    const timer = setTimeout(
-      () => setT(t >= start + 27 * STEP ? start : t + STEP),
-      900 / speed,
-    );
-    return () => clearTimeout(timer);
-  }, [playing, grid, speed, t, start]);
+    const next = t >= start + 27 * STEP ? start : t + STEP;
+    const nextKey = l + next;
+    let delayPassed = false;
+    function advance() {
+      if (!delayPassed) return;
+      const upcoming = fields.get(nextKey);
+      if (!upcoming) {
+        setBuffering(true);
+        return;
+      }
+      setBuffering(false);
+      setLoaded({ key: nextKey, grid: upcoming });
+      setT(next);
+    }
+    const timer = setTimeout(() => {
+      delayPassed = true;
+      advance();
+    }, 900 / speed);
+    const cancel = fields.has(nextKey)
+      ? undefined
+      : requestField(l, next, advance, (reason) => {
+          play(false);
+          setT(next);
+          setFailure({ key: nextKey, reason });
+        });
+    return () => {
+      clearTimeout(timer);
+      cancel?.();
+    };
+  }, [playing, grid, speed, t, start, l]);
   useEffect(() => {
     const id = requestAnimationFrame(() =>
       draw(canvas.current!, current, boundaries, v),
@@ -537,13 +584,23 @@ function App() {
             </button>
           </>
         )}
+        {buffering && playing && (
+          <div role="status" className="buffer card">
+            Loading next frame…
+          </div>
+        )}
         {!grid && (
           <div className="status card" role="status">
             {error ? (
               <>
                 <b>Frame unavailable</b>
                 <span>{error}</span>
-                <button onClick={() => retry((n) => n + 1)}>
+                <button
+                  onClick={() => {
+                    setFailure({ key: "", reason: "" });
+                    retry((n) => n + 1);
+                  }}
+                >
                   <RotateCcw /> Retry
                 </button>
                 <button
