@@ -2,7 +2,7 @@
 
 [Open the map](https://cjessett.github.io/historic-weather/) · [Delivery plan](docs/PLAN.md) · [Data and architecture](docs/DATA.md) · [Agent handoff](AGENTS.md) · [Builds](https://github.com/cjessett/historic-weather/actions/workflows/pages.yml)
 
-Explore the weather over the Northeast Pacific and North America from January 2016. Start with the January 9, 2023 California storm, choose a layer and tap the date to jump to another event. Times in the picker and URL are UTC. Pacific time appears just below, including the correct daylight saving offset.
+Explore the weather over the Northeast Pacific and North America from January 2016. The map opens at the latest available ERA5 time. The address stays clean until you change the time, layer, position, zoom or units. Share always copies a link to the exact view. The examples below replay the California storm on January 9, 2023. Times in the picker and URL are UTC. Pacific time appears just below, including the correct daylight saving offset.
 
 - [500 mb anomaly](https://cjessett.github.io/historic-weather/?layer=height&t=2023-01-09T18:00Z) shows departures in meters from the 1990–2019 normal, with actual geopotential height labeled in decameters.
 - [6-hour precipitation](https://cjessett.github.io/historic-weather/?layer=rain6&t=2023-01-09T18:00Z) and [24-hour precipitation](https://cjessett.github.io/historic-weather/?layer=rain24&t=2023-01-09T18:00Z) are rolling ERA5 totals, including the water equivalent of snow. [PARDIG](https://cjessett.github.io/historic-weather/?layer=pardig&t=2023-01-09T18:00Z) gives a separate instantaneous precipitation estimate.

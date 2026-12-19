@@ -4,7 +4,7 @@ The viewer is a static Vite build. The browser fetches public data directly, usi
 
 ## Execution path
 
-1. **src/main.tsx** parses the URL, rounds to a six-hour UTC slot, checks the source range and debounces navigation. The map opens on January 9, 2023 at 18 UTC. A share link overrides this. Local labels use America/Los_Angeles.
+1. **src/main.tsx** parses the URL, rounds to a six-hour UTC slot, checks the source range and debounces navigation. An undated visit waits for the same archive limit used by Latest. A valid timestamp opens immediately while the limit loads in parallel. The viewer compares the current share URL with its initial value and updates browser history only after the view changes. Share always copies a dated link, including on first load. Local labels use America/Los_Angeles.
 2. **src/reader.ts** runs one active load in a dedicated worker. Navigation cancels stale work. Job IDs prevent late completions from overwriting the selected frame. During playback one field is prepared ahead. The displayed clock advances with the field.
 3. **src/archive.ts** loads packaged data where available or reads the sources below. It keeps up to 44 cropped ERA5/normal planes to reuse overlapping precipitation hours. The client caches up to 28 finished fields for the broad view, with a lower limit of 12 when adding the larger regional or PARDIG grids. Caches last only for the tab session.
 4. **src/map.ts** colors regular lon/lat grids on Canvas 2D, draws D3 contours from physical heights and adds outlines, arrows and labels. Latitude increases upward. This is a cylindrical display with fixed latitude scaling, unsuitable for distance or bearing measurements. A map tap samples the nearest grid point, even if the raster is visually smoothed.

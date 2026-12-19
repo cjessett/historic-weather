@@ -58,11 +58,14 @@ const defaultCenter = (l: Layer) => (l === "hrrr" ? west : defaults);
 const timeText = (t: number) => new Date(t).toISOString();
 const dateText = (t: number) => timeText(t).slice(0, 10);
 const day = (t: number) => Math.floor(t / 86400000) * 86400000;
-const initialTime = clamp(
-  Math.floor((Date.parse(qs.get("t") || "") || DEMO) / STEP) * STEP,
-  START,
-  Math.floor(Date.now() / STEP) * STEP,
-);
+const requested = Date.parse(qs.get("t") || "");
+const linkedTime = Number.isFinite(requested)
+  ? clamp(
+      Math.floor(requested / STEP) * STEP,
+      START,
+      Math.floor(Date.now() / STEP) * STEP,
+    )
+  : undefined;
 const dayName = (t: number, long = false) =>
   new Date(t).toLocaleDateString("en-US", {
     timeZone: "UTC",
@@ -140,17 +143,55 @@ function requestField(
     }
   };
 }
+type Limits = Awaited<ReturnType<typeof latest>>;
+const estimatedLimits = {
+  last: Math.max(linkedTime ?? START, day(Date.now()) - 6 * 24 * HOUR),
+  final: 0,
+};
+
 function App() {
+  const [limits, setLimits] = useState<Limits>();
+  useEffect(() => {
+    latest()
+      .then(setLimits)
+      .catch(() => {
+        console.warn("Using an estimated six-day ERA5 delay");
+        setLimits(estimatedLimits);
+      });
+  }, []);
+
+  // Dated links can load immediately. Otherwise wait for the archive before
+  // requesting a field so we never flash a different day or download it twice.
+  const initialTime = linkedTime ?? limits?.last;
+  if (initialTime === undefined)
+    return (
+      <main>
+        <section className="map">
+          <div role="status" className="status card">
+            <i />
+            Finding the latest ERA5 data…
+          </div>
+        </section>
+      </main>
+    );
+  return (
+    <Viewer initialTime={initialTime} limits={limits ?? estimatedLimits} />
+  );
+}
+
+function Viewer({
+  initialTime,
+  limits,
+}: {
+  initialTime: number;
+  limits: Limits;
+}) {
   const cameraRef = useRef(initView);
   const canvas = useRef<HTMLCanvasElement>(null),
     info = useRef<HTMLDialogElement>(null);
   const [l, setLayer] = useState(initLayer),
     [t, setT] = useState(initialTime),
     [v, setV] = useState<View>(initView);
-  const [limits, setLimits] = useState({
-    last: Math.max(initialTime, day(Date.now()) - 6 * 24 * HOUR),
-    final: 0,
-  });
   const [menu, setMenu] = useState(false),
     [us, setUs] = useState(qs.get("units") !== "metric"),
     [copied, setCopied] = useState(false);
@@ -197,9 +238,6 @@ function App() {
     coast()
       .then(borders)
       .catch(() => console.warn("Map outlines unavailable"));
-    latest()
-      .then(setLimits)
-      .catch(() => console.warn("Using an estimated six-day ERA5 delay"));
     const observer = new ResizeObserver(() => resize((n) => n + 1));
     observer.observe(canvas.current!);
     return () => observer.disconnect();
@@ -265,26 +303,17 @@ function App() {
     );
     return () => cancelAnimationFrame(id);
   }, [current, boundaries, v, size]);
+  // Keep the incoming URL until the user changes a shareable part of the view.
+  const shareUrl = viewUrl();
+  const lastView = useRef(shareUrl);
   useEffect(() => {
-    const timer = setTimeout(
-      () =>
-        history.replaceState(
-          null,
-          "",
-          "?" +
-            new URLSearchParams({
-              t: timeText(t).slice(0, 16) + "Z",
-              layer: l,
-              x: v.lon.toFixed(3),
-              y: v.lat.toFixed(3),
-              z: v.k.toFixed(2),
-              units: us ? "us" : "metric",
-            }),
-        ),
-      80,
-    );
+    if (shareUrl === lastView.current) return;
+    const timer = setTimeout(() => {
+      history.replaceState(null, "", shareUrl);
+      lastView.current = shareUrl;
+    }, 80);
     return () => clearTimeout(timer);
-  }, [t, l, v, us]);
+  }, [shareUrl]);
   useEffect(() => {
     function keys(e: KeyboardEvent) {
       if (
@@ -427,11 +456,11 @@ function App() {
   }
   async function share() {
     try {
-      await navigator.clipboard.writeText(viewUrl());
+      await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      window.prompt("Copy this view", viewUrl());
+      window.prompt("Copy this view", shareUrl);
     }
   }
   const c = canvas.current

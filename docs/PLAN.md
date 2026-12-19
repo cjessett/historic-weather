@@ -39,7 +39,7 @@ These are proposals. No billing or external service setup is implied.
 ## Release checklist
 
 - The site builds without a token and works under the repository subpath.
-- The default view is usable when an external provider is offline.
+- The base URL opens the newest published frame with a clean address. A dated link survives reload. If the provider is offline, the error panel offers the packaged January replay.
 - The live network path works for an early archive date, for the latest available ERA5 date and on both sides of the PARDIG layout change.
 - The map labels precipitation rates and accumulations separately. Wind direction conventions and the anomaly baseline remain visible.
 - The workflow runs for application changes on main, checks PRs without deploying, and leaves production intact on failure.

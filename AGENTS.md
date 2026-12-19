@@ -16,7 +16,7 @@ The canonical project is [cjessett/historic-weather](https://github.com/cjessett
 ## Work loop
 
 1. Run `git status --short --branch`, `git log -5 --oneline` and `npm ci`. Use Node 24. Preserve unrelated changes.
-2. Reproduce with a share URL. The initial view uses local fixtures. Test another time to exercise the network, for example [Jan 1, 2016](https://cjessett.github.io/historic-weather/?layer=height&t=2016-01-01T00:00Z).
+2. Reproduce with a share URL. The base URL opens the latest ERA5 frame and stays clean until the view changes. Verify a copied link before and after changing the view. The [January storm](https://cjessett.github.io/historic-weather/?t=2023-01-09T18:00Z) uses local fixtures. Test another time to exercise the network, for example [Jan 1, 2016](https://cjessett.github.io/historic-weather/?layer=height&t=2016-01-01T00:00Z).
 3. Keep units in SI until presentation. Preserve UTC identifiers and the distinction between rates, totals, absolute values and anomalies. Missing values must stay missing. Never silently change models to fill a gap.
 4. Run `npm test`, `npm run build`, then `npm run smoke`. Install Chromium once as described in README. Set CHROME_PATH to an installed browser executable if needed. Use `npm run format` on edited frontend/test files and inspect the diff. Call out external network checks separately from fixture tests.
 5. Commit by concern. Include the reason, touched data contracts, test evidence and any remaining limits. Update docs for changes to source coverage, storage, cost or the release path. Keep dist, raw downloads and tokens out of Git.
