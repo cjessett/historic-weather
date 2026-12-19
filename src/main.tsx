@@ -1,0 +1,736 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CalendarDays,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CloudRain,
+  Info,
+  Layers,
+  LocateFixed,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  Share2,
+  Wind,
+  X,
+} from "lucide-react";
+import {
+  DEMO,
+  START,
+  STEP,
+  HOUR,
+  bundled,
+  latest,
+  type Layer,
+  type Grid,
+} from "./archive.ts";
+import {
+  defaults,
+  west,
+  draw,
+  frame,
+  coast,
+  layers,
+  camera,
+  format,
+  detail,
+  units,
+  palette,
+  windLayer,
+  type View,
+} from "./map.ts";
+import "./style.css";
+
+const qs = new URLSearchParams(location.search);
+const clamp = (v: number, min: number, max: number) =>
+  Math.max(min, Math.min(max, v));
+const initLayer: Layer = Object.hasOwn(layers, qs.get("layer") || "")
+  ? (qs.get("layer") as Layer)
+  : "height";
+const defaultCenter = (l: Layer) => (l === "hrrr" ? west : defaults);
+const timeText = (t: number) => new Date(t).toISOString();
+const dateText = (t: number) => timeText(t).slice(0, 10);
+const day = (t: number) => Math.floor(t / 86400000) * 86400000;
+const initialTime = clamp(
+  Math.floor((Date.parse(qs.get("t") || "") || DEMO) / STEP) * STEP,
+  START,
+  Math.floor(Date.now() / STEP) * STEP,
+);
+const dayName = (t: number, long = false) =>
+  new Date(t).toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    weekday: long ? "short" : undefined,
+    month: "short",
+    day: "numeric",
+    year: long ? "numeric" : undefined,
+  });
+const pacific = (t: number) =>
+  new Date(t).toLocaleString("en-US", {
+    timeZone: "America/Los_Angeles",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    timeZoneName: "short",
+  });
+const numberParam = (name: string, fallback: number) => {
+  const n = parseFloat(qs.get(name) || "");
+  return Number.isFinite(n) ? n : fallback;
+};
+const at = defaultCenter(initLayer);
+const initView = {
+  lon: clamp(numberParam("x", at.lon), -180, -60),
+  lat: clamp(numberParam("y", at.lat), 15, 75),
+  k: clamp(numberParam("z", 1), 1, 12),
+};
+const opts = Object.keys(layers) as Layer[];
+const fields = new Map<string, Grid>();
+const sourceIcon = (l: Layer) =>
+  windLayer(l) ? <Wind /> : l === "height" ? <Layers /> : <CloudRain />;
+const reader = new Worker(new URL("./reader.ts", import.meta.url), {
+  type: "module",
+});
+let job = 0;
+function App() {
+  const cameraRef = useRef(initView);
+  const canvas = useRef<HTMLCanvasElement>(null),
+    info = useRef<HTMLDialogElement>(null);
+  const [l, setLayer] = useState(initLayer),
+    [t, setT] = useState(initialTime),
+    [v, setV] = useState<View>(initView);
+  const [limits, setLimits] = useState({
+    last: Math.max(initialTime, day(Date.now()) - 6 * 24 * HOUR),
+    final: 0,
+  });
+  const [menu, setMenu] = useState(false),
+    [us, setUs] = useState(qs.get("units") !== "metric"),
+    [copied, setCopied] = useState(false);
+  const [error, setError] = useState(""),
+    [revision, retry] = useState(0),
+    [playing, play] = useState(false),
+    [speed, setSpeed] = useState(1);
+  const [loaded, setLoaded] = useState<{ key: string; grid: Grid }>(),
+    [boundaries, borders] = useState<number[][][]>([]);
+  const [probe, setProbe] = useState<[number, number] | null>(null);
+  const [first, windowStart] = useState(day(initialTime) - 12 * STEP);
+  const [size, resize] = useState(0);
+  const key = l + t,
+    grid = loaded?.key === key ? loaded.grid : null;
+  const min =
+    l === "hrrr"
+      ? Date.UTC(2016, 7, 24)
+      : l === "pardig"
+        ? START + 2 * STEP
+        : START;
+  const max = limits.last;
+  const start = clamp(first, min, max - 27 * STEP);
+  const current = useMemo(() => (grid ? frame(grid, l) : null), [grid, l]);
+  const colors = palette(l);
+  const jump = (time: number, recenter = false) => {
+    play(false);
+    setMenu(false);
+    setProbe(null);
+    const next = clamp(time, min, max);
+    setT(next);
+    if (recenter || next < start || next > start + 27 * STEP)
+      windowStart(day(next) - 12 * STEP);
+  };
+  function choose(layer: Layer) {
+    if ((layer === "hrrr") !== (l === "hrrr")) setV(defaultCenter(layer));
+    setMenu(false);
+    play(false);
+    setProbe(null);
+    setLayer(layer);
+  }
+  useEffect(() => {
+    coast()
+      .then(borders)
+      .catch(() => console.warn("Map outlines unavailable"));
+    latest()
+      .then(setLimits)
+      .catch(() => console.warn("Using an estimated six-day ERA5 delay"));
+    const observer = new ResizeObserver(() => resize((n) => n + 1));
+    observer.observe(canvas.current!);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (t < min || t > max) {
+      jump(t, true);
+      return;
+    }
+    setError("");
+    if (fields.has(key)) {
+      setLoaded({ key, grid: fields.get(key)! });
+      return;
+    }
+    const id = ++job;
+    const timer = setTimeout(
+      () => {
+        reader.onmessage = ({ data }) => {
+          if (id !== data.id || id !== job) return;
+          if (data.error) {
+            setError(data.error);
+            play(false);
+            return;
+          }
+          if (fields.size >= 12) fields.delete(fields.keys().next().value!);
+          fields.set(key, data.grid);
+          setLoaded({ key, grid: data.grid });
+        };
+        reader.onerror = () => {
+          if (id === job) {
+            setError("Could not read this frame. Try reloading.");
+            play(false);
+          }
+        };
+        reader.postMessage({
+          id,
+          layer: l,
+          t,
+          base: new URL("./", location.href).href,
+        });
+      },
+      bundled(l, t) ? 0 : 130,
+    );
+    return () => {
+      job++;
+      clearTimeout(timer);
+    };
+  }, [l, t, revision, t < min || t > max]);
+  useEffect(() => {
+    if (!playing || !grid) return;
+    const timer = setTimeout(
+      () => setT(t >= start + 27 * STEP ? start : t + STEP),
+      900 / speed,
+    );
+    return () => clearTimeout(timer);
+  }, [playing, grid, speed, t, start]);
+  useEffect(() => {
+    const id = requestAnimationFrame(() =>
+      draw(canvas.current!, current, boundaries, v),
+    );
+    return () => cancelAnimationFrame(id);
+  }, [current, boundaries, v, size]);
+  useEffect(() => {
+    const timer = setTimeout(
+      () =>
+        history.replaceState(
+          null,
+          "",
+          "?" +
+            new URLSearchParams({
+              t: timeText(t).slice(0, 16) + "Z",
+              layer: l,
+              x: v.lon.toFixed(3),
+              y: v.lat.toFixed(3),
+              z: v.k.toFixed(2),
+              units: us ? "us" : "metric",
+            }),
+        ),
+      80,
+    );
+    return () => clearTimeout(timer);
+  }, [t, l, v, us]);
+  useEffect(() => {
+    function keys(e: KeyboardEvent) {
+      if (
+        info.current?.open ||
+        ["INPUT", "SELECT"].includes((e.target as HTMLElement).tagName)
+      )
+        return;
+      if (e.key === "Escape") {
+        setMenu(false);
+        setProbe(null);
+      }
+      if (e.key === "ArrowLeft") jump(t - STEP);
+      if (e.key === "ArrowRight") jump(t + STEP);
+      if (
+        e.code === "Space" &&
+        (e.target as HTMLElement).tagName !== "BUTTON"
+      ) {
+        e.preventDefault();
+        play((p) => !p);
+      }
+    }
+    window.addEventListener("keydown", keys);
+    return () => window.removeEventListener("keydown", keys);
+  });
+  cameraRef.current = v;
+  function changeView(view: View) {
+    const el = canvas.current!,
+      { lat, lon } = camera(
+        el.clientWidth,
+        el.clientHeight,
+        view,
+        l === "hrrr",
+      );
+    setV({ ...view, lat, lon });
+    setProbe(null);
+  }
+  function zoom(factor: number) {
+    changeView({ ...v, k: clamp(v.k * factor, 1, 12) });
+  }
+  useEffect(() => {
+    const el = canvas.current!,
+      touches = new Map<number, PointerEvent>();
+    let origin: PointerEvent | null = null,
+      moved = false;
+    function cam() {
+      return camera(
+        el.clientWidth,
+        el.clientHeight,
+        cameraRef.current,
+        l === "hrrr",
+      );
+    }
+    function magnify(f: number, x: number, y: number) {
+      const v = cameraRef.current,
+        k = clamp(v.k * f, 1, 12),
+        c = cam(),
+        delta = 1 - v.k / k;
+      changeView({
+        lon: c.lon + (delta * (x - el.clientWidth / 2)) / c.sx,
+        lat: c.lat - (delta * (y - el.clientHeight / 2)) / c.sy,
+        k,
+      });
+    }
+    function wheel(e: WheelEvent) {
+      e.preventDefault();
+      magnify(Math.exp(-e.deltaY * 0.002), e.offsetX, e.offsetY);
+    }
+    el.addEventListener("wheel", wheel, { passive: false });
+    el.onpointerdown = (e) => {
+      setMenu(false);
+      el.setPointerCapture(e.pointerId);
+      touches.set(e.pointerId, e);
+      if (touches.size === 1) {
+        origin = e;
+        moved = false;
+      } else moved = true;
+    };
+    el.onpointermove = (e) => {
+      const old = touches.get(e.pointerId);
+      if (!old) return;
+      const other = Array.from(touches.values()).find(
+        (x) => x.pointerId !== e.pointerId,
+      );
+      if (
+        !moved &&
+        origin &&
+        Math.hypot(e.clientX - origin.clientX, e.clientY - origin.clientY) < 4
+      )
+        return;
+      moved = true;
+      touches.set(e.pointerId, e);
+      if (other) {
+        const dist = (p: PointerEvent) =>
+          Math.max(
+            1,
+            Math.hypot(p.clientX - other.clientX, p.clientY - other.clientY),
+          );
+        magnify(
+          dist(e) / dist(old),
+          (e.offsetX + other.offsetX) / 2,
+          (e.offsetY + other.offsetY) / 2,
+        );
+      } else {
+        const c = cam();
+        changeView({
+          lon: c.lon - (e.clientX - old.clientX) / c.sx,
+          lat: c.lat + (e.clientY - old.clientY) / c.sy,
+          k: cameraRef.current.k,
+        });
+      }
+    };
+    el.onpointerup = (e) => {
+      touches.delete(e.pointerId);
+      if (!moved) {
+        const c = cam();
+        setProbe([
+          c.lon + (e.offsetX - el.clientWidth / 2) / c.sx,
+          c.lat - (e.offsetY - el.clientHeight / 2) / c.sy,
+        ]);
+      }
+    };
+    el.onpointercancel = (e) => touches.delete(e.pointerId);
+    return () => el.removeEventListener("wheel", wheel);
+  }, [l, size]);
+
+  function viewUrl() {
+    return (
+      location.origin +
+      location.pathname +
+      "?" +
+      new URLSearchParams({
+        t: timeText(t).slice(0, 16) + "Z",
+        layer: l,
+        x: v.lon.toFixed(3),
+        y: v.lat.toFixed(3),
+        z: v.k.toFixed(2),
+        units: us ? "us" : "metric",
+      })
+    );
+  }
+  async function share() {
+    try {
+      await navigator.clipboard.writeText(viewUrl());
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      window.prompt("Copy this view", viewUrl());
+    }
+  }
+  const c = canvas.current
+    ? camera(
+        canvas.current.clientWidth,
+        canvas.current.clientHeight,
+        v,
+        l === "hrrr",
+      )
+    : null;
+  return (
+    <main>
+      <header>
+        <div className="brand">
+          <img src="./mark.svg" alt="" />
+          Isobar
+        </div>
+        <span className="subtitle">Historical weather</span>
+        <div className="spacer" />
+        <button
+          className="unit"
+          onClick={() => setUs(!us)}
+          aria-label="Switch units"
+        >
+          {us ? "in · mph" : "mm · m/s"}
+        </button>
+        <button
+          aria-label="About the data"
+          title="About the data"
+          onClick={() => info.current?.showModal()}
+        >
+          <Info />
+        </button>
+        <button className="share" onClick={share} aria-label="Copy link">
+          {copied ? <Check /> : <Share2 />}
+          <span>{copied ? "Copied" : "Share"}</span>
+        </button>
+      </header>
+      <section className="map">
+        <canvas
+          aria-label="Historical weather map. Pan, pinch, or click a location for a reading"
+          ref={canvas}
+        />
+        <div className="switcher">
+          <button
+            className="card layer"
+            aria-expanded={menu}
+            onClick={() => setMenu(!menu)}
+          >
+            {sourceIcon(l)}
+            <strong>{layers[l][0]}</strong>
+            <ChevronDown />
+          </button>
+          {menu ? (
+            <div className="options card">
+              {opts.map((k) => (
+                <button
+                  key={k}
+                  onClick={() => choose(k)}
+                  className={k === l ? "chosen" : ""}
+                >
+                  {sourceIcon(k)}
+                  <span>
+                    {layers[k][0]}
+                    <small>{layers[k][1]}</small>
+                  </span>
+                  {l === k && <Check />}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="source">
+              {layers[l][1]}
+              {l === "height" ? "  ·  1990–2019 normal" : ""}
+              {limits.final > 0 &&
+              t > limits.final &&
+              !["pardig", "hrrr"].includes(l)
+                ? "  ·  Preliminary"
+                : ""}
+            </div>
+          )}
+        </div>
+        <div className="calendar card">
+          <label>
+            <CalendarDays />
+            <span>{dayName(t, true)}</span>
+            <input
+              type="date"
+              aria-label="UTC date"
+              value={dateText(t)}
+              min={dateText(min)}
+              max={dateText(max)}
+              onChange={(e) => {
+                if (e.target.value)
+                  jump(Date.parse(e.target.value) + (t % 86400000), true);
+              }}
+              onClick={(e) => {
+                try {
+                  e.currentTarget.showPicker();
+                } catch {}
+              }}
+            />
+          </label>
+          <select
+            aria-label="UTC time"
+            value={new Date(t).getUTCHours()}
+            onChange={(e) => jump(day(t) + Number(e.target.value) * HOUR)}
+          >
+            {[0, 6, 12, 18].map((k) => (
+              <option
+                key={k}
+                value={k}
+                disabled={day(t) + k * HOUR < min || day(t) + k * HOUR > max}
+              >
+                {("0" + k).slice(-2)}Z
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="local">{pacific(t)}</div>
+        <div className="tools card">
+          <button aria-label="Zoom in" onClick={() => zoom(1.5)}>
+            <Plus />
+          </button>
+          <button aria-label="Zoom out" onClick={() => zoom(1 / 1.5)}>
+            <Minus />
+          </button>
+          <button
+            aria-label="Reset map"
+            onClick={() => {
+              setV(defaultCenter(l));
+              setProbe(null);
+            }}
+          >
+            <LocateFixed />
+          </button>
+        </div>
+        {probe && grid && c && (
+          <>
+            <i
+              className="pin"
+              style={{ left: c.X(probe[0]), top: c.Y(probe[1]) }}
+            />
+            <button className="reading card" onClick={() => setProbe(null)}>
+              <span>
+                {probe[1].toFixed(2)}°N {(-probe[0]).toFixed(2)}°W
+                <strong>{detail(grid, l, ...probe, us)}</strong>
+              </span>
+              <X />
+            </button>
+          </>
+        )}
+        {!grid && (
+          <div className="status card" role="status">
+            {error ? (
+              <>
+                <b>Frame unavailable</b>
+                <span>{error}</span>
+                <button onClick={() => retry((n) => n + 1)}>
+                  <RotateCcw /> Retry
+                </button>
+                <button
+                  onClick={() => {
+                    choose("height");
+                    setT(DEMO);
+                    windowStart(DEMO - 15 * STEP);
+                  }}
+                >
+                  Open Jan 2023 replay
+                </button>
+              </>
+            ) : (
+              <>
+                <i />
+                Loading {layers[l][1].split(" •")[0]}…
+              </>
+            )}
+          </div>
+        )}
+        <div className="legend card">
+          <div className="caption">
+            {l === "height"
+              ? "Height anomaly (m)  ·  Contours in dam"
+              : windLayer(l)
+                ? "Wind speed (" + units(l, us) + ")  ·  Arrows point downwind"
+                : l === "pardig"
+                  ? "Precipitation rate (" + units(l, us) + ")"
+                  : "Precipitation (" +
+                    units(l, us) +
+                    ")  ·  Past " +
+                    (l === "rain6" ? 6 : 24) +
+                    " hours"}
+          </div>
+          <div className="ramp">
+            {colors.colors.map((color) => (
+              <i key={color} style={{ background: "#" + color }} />
+            ))}
+          </div>
+          <div className="ticks">
+            {colors.labels.map((n) => (
+              <span
+                key={n}
+                style={{
+                  left:
+                    (n === 0 && l === "height"
+                      ? 50
+                      : ((colors.stops.indexOf(n) + 1) * 100) /
+                        colors.colors.length) + "%",
+                }}
+              >
+                {Number(format(n, l, us))}
+              </span>
+            ))}
+          </div>
+        </div>
+      </section>
+      <footer>
+        <div className="transport">
+          <button
+            aria-label="Previous six hours"
+            disabled={t <= min}
+            onClick={() => jump(t - STEP)}
+          >
+            <ChevronLeft />
+          </button>
+          <button
+            aria-label={playing ? "Pause" : "Play"}
+            className="play"
+            disabled={!!error}
+            onClick={() => play(!playing)}
+          >
+            {playing ? <Pause /> : <Play />}
+          </button>
+          <button
+            aria-label="Next six hours"
+            disabled={t >= max}
+            onClick={() => jump(t + STEP)}
+          >
+            <ChevronRight />
+          </button>
+          <button
+            className="speed"
+            aria-label="Playback speed"
+            onClick={() => setSpeed(speed === 2 ? 0.5 : speed * 2)}
+          >
+            {speed}×
+          </button>
+        </div>
+        <div className="timeline">
+          <div className="dates">
+            {Array.from({ length: 7 }, (_, i) => start + i * 4 * STEP).map(
+              (d, i) => (
+                <button
+                  key={d}
+                  className={t >= d && t < d + 4 * STEP ? "today" : ""}
+                  onClick={() => jump(d + ((t - start) % (STEP * 4)))}
+                >
+                  {dayName(d)}
+                </button>
+              ),
+            )}
+          </div>
+          <input
+            aria-label="Six-hour timeline"
+            type="range"
+            min={0}
+            max={27}
+            step={1}
+            value={(t - start) / STEP}
+            onChange={(e) => jump(start + Number(e.target.value) * STEP)}
+            style={{
+              background:
+                "linear-gradient(to right,#047b78 " +
+                ((t - start) / STEP / 27) * 100 +
+                "%,#dbe4eb 0)",
+            }}
+          />
+        </div>
+        <div className="weeks">
+          <button
+            aria-label="Previous week"
+            disabled={t <= min}
+            onClick={() => jump(t - 28 * STEP, true)}
+          >
+            <ArrowLeft />
+          </button>
+          <button onClick={() => jump(max, true)}>Latest</button>
+          <button
+            aria-label="Next week"
+            disabled={t >= max}
+            onClick={() => jump(t + 28 * STEP, true)}
+          >
+            <ArrowRight />
+          </button>
+        </div>
+      </footer>
+      <dialog ref={info}>
+        <button
+          className="close"
+          aria-label="Close"
+          onClick={() => info.current?.close()}
+        >
+          <X />
+        </button>
+        <h2>About Isobar</h2>
+        <p>
+          Explore the Northeast Pacific and North America since 2016. The date
+          picker uses UTC. Local times follow Pacific daylight saving rules.
+          Select a point to see the nearest grid value.
+        </p>
+        <p>
+          <b>500 mb.</b> Color shows the height departure from the{" "}
+          <a href="https://weatherbench2.readthedocs.io/en/latest/data-guide.html">
+            WeatherBench 2
+          </a>{" "}
+          1990–2019 normal for this day of year and UTC hour. Lines show actual
+          height in decameters.
+        </p>
+        <p>
+          <b>ERA5.</b> Six-hour steps, with rolling precipitation totals ending
+          at the displayed time. Latest available date {dateText(limits.last)}
+          {!limits.final ? " (estimated)" : ""}. Contains modified{" "}
+          <a href="https://doi.org/10.24381/cds.bd0915c6">Copernicus</a>{" "}
+          <a href="https://doi.org/10.24381/cds.adbb2d47">ERA5</a> data via
+          Google ARCO, CC BY 4.0. Recent estimates may change.
+        </p>
+        <p>
+          <b>High resolution.</b>{" "}
+          <a href="https://developers.google.com/weathernext/guides/pardig">
+            Google PARDIG-NRT
+          </a>{" "}
+          is an experimental instantaneous precipitation rate. NOAA{" "}
+          <a href="https://mesowest.utah.edu/html/hrrr/">HRRR</a> provides
+          California wind from late August 2016. Regional wind opens a closer
+          view.
+        </p>
+        <p>
+          Playback can use substantial mobile data. Missing frames pause
+          playback. For historical exploration only. Map outlines by Natural
+          Earth.
+        </p>
+        <a href="https://github.com/cjessett/historic-weather">
+          Source and credits ↗
+        </a>
+      </dialog>
+    </main>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);
