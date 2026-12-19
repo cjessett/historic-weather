@@ -1,0 +1,35 @@
+{
+  "name": "historic-weather",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "vite",
+    "test": "node --test tests/*.test.mjs",
+    "build": "tsc --noEmit && vite build --base=./",
+    "smoke": "playwright test",
+    "format": "prettier --write src tests playwright.config.ts"
+  },
+  "type": "module",
+  "dependencies": {
+    "d3-contour": "^4.0.3",
+    "d3-selection": "^3.0.1",
+    "d3-zoom": "^3.0.1",
+    "fflate": "^0.8.4",
+    "fzstd": "^0.1.1",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/d3-contour": "^3.0.6",
+    "@types/d3-selection": "^3.0.14",
+    "@types/d3-zoom": "^3.0.9",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  },
+  "private": true
+}
