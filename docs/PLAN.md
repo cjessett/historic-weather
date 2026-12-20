@@ -34,7 +34,7 @@ These are proposals. No billing or external service setup is implied.
 1. **Playback profiling.** Measure first draw, transfer per cold frame, memory and repeat-loop timing on an actual iPhone over Wi-Fi and cellular. Test a full week of each layer. Start with PARDIG before 2026 and rolling 24-hour precipitation. Check for browser termination, failed requests and mismatched timestamps. Compare active, all ERA5 and low-data modes on the same dates.
 2. **Source checks.** Add a small live integration job with a manual trigger if monitoring is needed. Compare provider metadata and a few fixed samples with scripts/verify-live.mjs. Keep transient provider outages separate from deployment checks.
 3. **Event navigation.** Add saved time windows and adjustable loop endpoints. Encode them in share links. Preserve old links and test UTC boundaries, DST, leap days and unavailable frames.
-4. **Extension layers.** For additional wind levels, read u/v at the verified pressure index and update the layer label, units and test vectors. For historical forecast comparisons, keep forecast initialization, lead time and valid time distinct. Never silently substitute forecast data for the analysis.
+4. **Regional performance.** Hourly winds on six MSL levels and a mixing-top estimate shipped for the Santa Barbara corridor. Measure cold requests on a phone before expanding the two-tile footprint. For historical forecast comparisons, keep forecast initialization, lead time and valid time distinct. Never silently substitute forecast data for the analysis.
 
 ## Release checklist
 

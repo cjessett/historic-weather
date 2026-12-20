@@ -10,8 +10,10 @@ const EPOCH = Date.UTC(1900, 0, 1);
 const era = "gcp-public-data-arco-era5/ar/full_37-1h-0p25deg-chunk-1.zarr-v3/";
 const wb =
   "weatherbench2/datasets/era5-hourly-climatology/1990-2019_6h_1440x721.zarr/";
-export type Layer = "height" | "wind" | "rain6" | "rain24" | "pardig" | "hrrr";
+export type Layer =
+  "height" | "wind" | "rain6" | "rain24" | "pardig" | "hrrr" | "mix" | "ridge";
 export type Grid = {
+  planes?: number;
   a: Float32Array;
   b?: Float32Array;
   w: number;
@@ -209,28 +211,74 @@ function half(h: number) {
         : (1 + frac / 1024) * 2 ** (exp - 15))
   );
 }
-async function hrrr(t: number, signal: AbortSignal): Promise<Grid> {
+export const altitudes = [3000, 4000, 5000, 6500, 8000, 10000];
+export const regional = (l: Layer) =>
+  l === "hrrr" || l === "ridge" || l === "mix";
+export const cadence = (l: Layer) => (regional(l) ? HOUR : STEP);
+const pressures = [950, 925, 900, 875, 850, 825, 800, 775, 750, 725, 700, 675];
+export function sliceWind(g: Grid, feet: number) {
+  const plane = altitudes.indexOf(feet),
+    n = g.w * g.h;
+  if (plane < 0 || g.planes !== altitudes.length || !g.b)
+    throw Error("Invalid altitude");
+  return {
+    ...g,
+    planes: 1,
+    a: g.a.subarray(plane * n, (plane + 1) * n),
+    b: g.b.subarray(plane * n, (plane + 1) * n),
+  };
+}
+export function mixingTop(ground: number, depth: number) {
+  return ground >= -500 && ground < 6000 && depth >= 0 && depth < 15000
+    ? ground + depth
+    : NaN;
+}
+type Sample = { z: number; u: number; v: number };
+export function interpolateWind(
+  target: number,
+  ground: number,
+  profile: Sample[],
+  theta: number,
+) {
+  if (!(ground >= -500 && target >= ground + 10)) return [NaN, NaN];
+  let lower: Sample | undefined;
+  for (const p of profile) {
+    if (!(p.z >= ground + 10 && p.z < 6000)) continue;
+    if (p.z < target) {
+      lower = p;
+      continue;
+    }
+    const lo = p.z === target ? p : lower;
+    if (!lo || ![lo.u, lo.v, p.u, p.v].every((x) => Math.abs(x) < 200)) break;
+    const fraction = lo === p ? 0 : (target - lo.z) / (p.z - lo.z);
+    const u = lo.u + (p.u - lo.u) * fraction,
+      v = lo.v + (p.v - lo.v) * fraction;
+    return [
+      u * Math.cos(theta) + v * Math.sin(theta),
+      v * Math.cos(theta) - u * Math.sin(theta),
+    ];
+  }
+  return [NaN, NaN];
+}
+async function hrrr(
+  layer: Layer,
+  t: number,
+  signal: AbortSignal,
+): Promise<Grid> {
   if (t < Date.UTC(2016, 7, 24))
-    throw Error(
-      "The HRRR Zarr feed begins in late August 2016. Choose ERA5 wind for earlier dates.",
-    );
+    throw Error("HRRR begins in late August 2016.");
   const iso = new Date(t).toISOString(),
     d = iso.slice(0, 10).replaceAll("-", "");
-  const root =
-    "https://hrrrzarr.s3.amazonaws.com/sfc/" +
-    d +
-    "/" +
-    d +
-    "_" +
-    iso.slice(11, 13) +
-    "z_anl.zarr/";
-  const w = 441,
-    h = 481,
-    west = -126,
-    north = 43,
-    step = 0.025;
-  const needed = new Set<string>();
-  function point(i: number) {
+  const run = d + "/" + d + "_" + iso.slice(11, 13) + "z_anl.zarr/";
+  // Use two native chunks for the southern California transect. The original
+  // 10 m layer retains statewide coverage.
+  const { w, h, west, north } =
+    layer === "hrrr"
+      ? { w: 441, h: 481, west: -126, north: 43 }
+      : { w: 149, h: 113, west: -121.45, north: 35.8 };
+  const step = 0.025,
+    n = w * h;
+  const points = Array.from({ length: n }, (_, i) => {
     const { x, y, theta } = lambert(
       west + (i % w) * step,
       north - Math.floor(i / w) * step,
@@ -240,39 +288,91 @@ async function hrrr(t: number, signal: AbortSignal): Promise<Grid> {
       idx: (y % 150) * 150 + (x % 150),
       theta,
     };
-  }
-  for (let i = 0; i < w * h; i++) needed.add(point(i).id);
+  });
   const tiles = new Map<string, Float32Array>();
-  const keys = [...needed].flatMap((k) =>
-    ["UGRD", "VGRD"].map((v) => ({ k, v })),
+  const wind = ["10m_above_ground/UGRD", "10m_above_ground/VGRD"];
+  const vars =
+    layer === "mix"
+      ? ["surface/HGT", "surface/HPBL"]
+      : layer === "hrrr"
+        ? wind
+        : [
+            "surface/HGT",
+            ...wind,
+            ...pressures.flatMap((p) =>
+              ["HGT", "UGRD", "VGRD"].map((v) => p + "mb/" + v),
+            ),
+          ];
+  const jobs = Array.from(new Set(points.map((p) => p.id))).flatMap((id) =>
+    vars.map((path) => ({ id, path })),
   );
-  await parallel(keys.length, 6, async (i) => {
-    const { k, v } = keys[i],
-      path = "10m_above_ground/" + v + "/";
-    const data = decode(await bytes(root + path + path + k, signal));
+  await parallel(jobs.length, 8, async (i) => {
+    const { id, path } = jobs[i],
+      prs = path.includes("mb/");
+    const url =
+      "https://hrrrzarr.s3.amazonaws.com/" +
+      (prs ? "prs/" : "sfc/") +
+      run +
+      path +
+      "/" +
+      path +
+      "/" +
+      id;
+    let raw: Uint8Array;
+    try {
+      raw = await bytes(url, signal);
+    } catch (e) {
+      if (
+        prs &&
+        !signal.aborted &&
+        e instanceof Error &&
+        /403|404/.test(e.message)
+      )
+        throw Error(
+          "Pressure profile unavailable for this hour. Try another hour or the 10 m layer.",
+        );
+      throw e;
+    }
+    const data = decode(raw);
     if (![45000, 90000].includes(data.length))
-      throw Error("Unexpected wind tile");
+      throw Error("Unexpected HRRR tile");
     tiles.set(
-      v + k,
+      path + id,
       data.length === 90000
         ? new Float32Array(data.buffer)
         : Float32Array.from(new Uint16Array(data.buffer), half),
     );
   });
-  const a = new Float32Array(w * h),
-    b = new Float32Array(w * h);
-  for (let i = 0; i < a.length; i++) {
-    const { id, idx, theta } = point(i),
-      u = tiles.get("UGRD" + id)![idx],
-      v = tiles.get("VGRD" + id)![idx];
-    if (Math.abs(u) > 200 || Math.abs(v) > 200) {
-      a[i] = b[i] = NaN;
+  const planes = layer === "ridge" ? altitudes.length : 1;
+  const a = new Float32Array(n * planes),
+    b = layer === "mix" ? undefined : new Float32Array(a.length);
+  for (let i = 0; i < n; i++) {
+    const { id, idx, theta } = points[i];
+    const get = (path: string) => tiles.get(path + id)![idx];
+    if (!b) {
+      a[i] = mixingTop(get("surface/HGT"), get("surface/HPBL"));
       continue;
     }
-    a[i] = u * Math.cos(theta) + v * Math.sin(theta);
-    b[i] = v * Math.cos(theta) - u * Math.sin(theta);
+    const ground = layer === "ridge" ? get("surface/HGT") : 0;
+    const profile = [{ z: ground + 10, u: get(wind[0]), v: get(wind[1]) }];
+    if (layer === "ridge")
+      for (const p of pressures)
+        profile.push({
+          z: get(p + "mb/HGT"),
+          u: get(p + "mb/UGRD"),
+          v: get(p + "mb/VGRD"),
+        });
+    for (let j = 0; j < planes; j++) {
+      const k = j * n + i;
+      [a[k], b[k]] = interpolateWind(
+        layer === "ridge" ? altitudes[j] * 0.3048 : 10,
+        ground,
+        profile,
+        theta,
+      );
+    }
   }
-  return { w, h, west, north, step, a, b };
+  return { w, h, west, north, step, a, b, planes };
 }
 export async function load(
   layer: Layer,
@@ -288,7 +388,7 @@ export async function load(
       layer,
     );
   if (layer === "pardig") return pardig(t, signal);
-  if (layer === "hrrr") return hrrr(t, signal);
+  if (regional(layer)) return hrrr(layer, t, signal);
   if (layer === "height") {
     const [z, normal] = await Promise.all([
       region(era + "geopotential/" + hour + ".0.0.0", 21, signal),

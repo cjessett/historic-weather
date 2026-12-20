@@ -4,32 +4,64 @@ import type { Grid, Layer } from "./archive.ts";
 export type View = { lon: number; lat: number; k: number };
 export const defaults = { lon: -127, lat: 44, k: 1 };
 export const west = { lon: -120.5, lat: 37, k: 1 };
+export const localView = { lon: -119.55, lat: 34.45, k: 1.35 };
+export const localLayer = (l?: Layer) => l === "ridge" || l === "mix";
 export const layers = {
   height: ["500 mb height anomaly", "ERA5 • 0.25°", "m"],
   rain6: ["6-hour precipitation", "ERA5 • 0.25°", "mm"],
   rain24: ["24-hour precipitation", "ERA5 • 0.25°", "mm"],
   pardig: ["Precipitation rate", "PARDIG • 0.1°", "mm/h"],
   wind: ["10 m wind", "ERA5 • 0.25°", "m/s"],
+  ridge: ["Ridge winds", "SoCal · HRRR • 3 km", "m/s"],
+  mix: ["Boundary layer top", "SoCal · HRRR • 3 km", "m"],
   hrrr: ["California wind · 10 m", "HRRR • 3 km", "m/s"],
 } as const;
-export const windLayer = (layer: Layer) => layer === "wind" || layer === "hrrr";
+export const windLayer = (layer: Layer) =>
+  layer === "wind" || layer === "hrrr" || layer === "ridge";
 export const units = (layer: Layer, us: boolean) =>
   us
-    ? windLayer(layer)
-      ? "mph"
-      : layer === "height"
-        ? "m"
-        : layer === "pardig"
-          ? "in/h"
-          : "in"
+    ? layer === "mix"
+      ? "ft"
+      : windLayer(layer)
+        ? "mph"
+        : layer === "height"
+          ? "m"
+          : layer === "pardig"
+            ? "in/h"
+            : "in"
     : layers[layer][2];
 export const format = (x: number, layer: Layer, us: boolean) =>
-  layer === "height"
-    ? Math.round(x).toString()
-    : windLayer(layer)
-      ? (x * (us ? 2.236936 : 1)).toFixed(1)
-      : (x / (us ? 25.4 : 1)).toFixed(us ? 2 : 1);
+  layer === "mix"
+    ? Math.round(x * (us ? 1 / 0.3048 : 1)).toString()
+    : layer === "height"
+      ? Math.round(x).toString()
+      : windLayer(layer)
+        ? (x * (us ? 2.236936 : 1)).toFixed(1)
+        : (x / (us ? 25.4 : 1)).toFixed(us ? 2 : 1);
 export function palette(layer: Layer) {
+  if (layer === "mix")
+    return {
+      stops: [
+        0, 300, 600, 900, 1200, 1500, 1800, 2100, 2400, 2700, 3000, 3300, 3600,
+      ],
+      colors: [
+        "dce8f4",
+        "b9d8fa",
+        "83c8f4",
+        "51b9db",
+        "37babe",
+        "49c8a1",
+        "a4d889",
+        "e4e887",
+        "ffdc72",
+        "ffb954",
+        "f88647",
+        "da5551",
+        "a8416a",
+        "753977",
+      ],
+      labels: [0, 900, 1800, 2700, 3600],
+    };
   if (layer === "height")
     return {
       stops: [
@@ -125,7 +157,8 @@ export function detail(g: Grid, l: Layer, x: number, y: number, us: boolean) {
   if (ix < 0 || iy < 0 || ix >= g.w || iy >= g.h) return "";
   const i = iy * g.w + ix,
     v = value(g, l, i);
-  if (!Number.isFinite(v)) return "Missing";
+  if (!Number.isFinite(v))
+    return l === "ridge" ? "Terrain / unavailable" : "Missing";
   const suffix =
     l === "height"
       ? "  /  " + Math.round(g.a[i]) + " m height"
@@ -180,19 +213,29 @@ export function frame(g: Grid, l: Layer) {
       : [];
   return { g, l, surface, lines };
 }
-export function camera(w: number, h: number, v: View, ca: boolean) {
-  const aspect = ca ? 1.26 : 1.36;
-  const sx = Math.max(w / (ca ? 11 : 120), h / (ca ? 12 : 60) / aspect) * v.k,
+export function camera(
+  w: number,
+  h: number,
+  v: View,
+  ca: boolean,
+  local = false,
+) {
+  const aspect = local ? 1.21 : ca ? 1.26 : 1.36;
+  const sx =
+      Math.max(
+        w / (local ? 3.7 : ca ? 11 : 120),
+        h / (local ? 2.8 : ca ? 12 : 60) / aspect,
+      ) * v.k,
     sy = sx * aspect;
   const dx = w / (2 * sx),
     dy = h / (2 * sy);
   const lon = Math.max(
-    (ca ? -126 : -180) + dx,
-    Math.min((ca ? -115 : -60) - dx, v.lon),
+    (local ? -121.45 : ca ? -126 : -180) + dx,
+    Math.min((local ? -117.75 : ca ? -115 : -60) - dx, v.lon),
   );
   const lat = Math.max(
-    (ca ? 31 : 15) + dy,
-    Math.min((ca ? 43 : 75) - dy, v.lat),
+    (local ? 33 : ca ? 31 : 15) + dy,
+    Math.min((local ? 35.8 : ca ? 43 : 75) - dy, v.lat),
   );
   return {
     sx,
@@ -251,7 +294,13 @@ export function draw(
   c.scale(dpr, dpr);
   c.lineJoin = "round";
   c.lineCap = "round";
-  const { X, Y, sx, sy } = camera(w, h, view, f?.l === "hrrr");
+  const { X, Y, sx, sy } = camera(
+    w,
+    h,
+    view,
+    f?.l === "hrrr",
+    localLayer(f?.l),
+  );
   const occupied: number[][] = [];
   function tag(
     text: string,
@@ -372,7 +421,17 @@ export function draw(
   for (const [x, y, s] of names)
     if (s.length > 4 || sx >= 16)
       tag(s, X(x), Y(y), s.length > 4 ? 12 : 11, "#334b60", 750);
-  for (const [x, y, s] of cities)
+  const towns: [number, number, string][] = localLayer(f?.l)
+    ? [
+        [-120.46, 34.95, "Santa Maria"],
+        [-119.52, 34.4, "Carpinteria"],
+        [-118.91, 34.4, "Fillmore"],
+        [-119.39, 34.65, "Pine Mtn"],
+        [-120.14, 34.6, "Santa Ynez"],
+        [-119.06, 34.35, "Santa Paula"],
+      ]
+    : [];
+  for (const [x, y, s] of [...cities, ...towns])
     if (sx >= 24 && tag(s, X(x), Y(y) - 10, 11, "#163951")) {
       c.beginPath();
       c.arc(X(x), Y(y), 2.4, 0, Math.PI * 2);

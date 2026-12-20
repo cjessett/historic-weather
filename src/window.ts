@@ -1,4 +1,4 @@
-import { STEP, type Layer } from "./archive.ts";
+import { cadence, regional, type Layer } from "./archive.ts";
 export type Mode = "active" | "all" | "low";
 export type Target = { layer: Layer; t: number; key: string };
 export function targets(
@@ -10,6 +10,7 @@ export function targets(
   mode: Mode,
   next?: number,
 ) {
+  const STEP = cadence(layer);
   const list = new Map<string, Target>();
   function add(l: Layer, time: number) {
     if (time < min || time > max) return;
@@ -20,7 +21,7 @@ export function targets(
   if (next !== undefined) add(layer, next);
   if (mode !== "low") {
     const layers: Layer[] = [layer];
-    if (mode === "all" && layer !== "pardig" && layer !== "hrrr")
+    if (mode === "all" && layer !== "pardig" && !regional(layer))
       for (const other of ["height", "wind", "rain6", "rain24"] as const)
         if (other !== layer) layers.push(other);
     // Make one step in either direction fast before filling the other layers.

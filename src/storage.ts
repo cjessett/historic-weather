@@ -32,7 +32,7 @@ export async function restore(key: string): Promise<Grid | undefined> {
         if (entry.expires <= Date.now()) throw Error("Expired");
         const { meta, pair, bytes } = entry;
         const raw = gunzipSync(bytes);
-        const n = meta.w * meta.h;
+        const n = meta.w * meta.h * (meta.planes ?? 1);
         if (raw.length !== n * 4 * (pair ? 2 : 1)) throw Error("Invalid frame");
         const values = new Float32Array(
           raw.buffer,

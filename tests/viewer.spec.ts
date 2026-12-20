@@ -174,3 +174,65 @@ test("all ERA5 preloads wind and both precipitation totals before switching", as
     await expect(page.locator(".layer")).toContainText(name);
   }
 });
+
+test("HRRR profile, altitude links, calendar rollover and mixing top", async ({
+  page,
+}) => {
+  await mockArchive(page);
+  await page.addInitScript(() => localStorage.setItem("isobar-buffer", "low"));
+  let requests = 0;
+  const blocks = new Map<number, Buffer>();
+  await page.route("https://hrrrzarr.s3.amazonaws.com/**", (route) => {
+    requests++;
+    const url = route.request().url();
+    const mb = Number(url.match(/\/(\d+)mb\//)?.[1]);
+    const value = url.includes("/HPBL/")
+      ? 700
+      : url.includes("/HGT/")
+        ? mb
+          ? (1000 - mb) * 10
+          : 100
+        : url.includes("/UGRD/")
+          ? 3
+          : 4;
+    if (!blocks.has(value)) {
+      const tile = Buffer.alloc(90016);
+      tile.set([2, 1, 2, 4]);
+      tile.writeUInt32LE(90000, 4);
+      tile.writeUInt32LE(90000, 8);
+      tile.writeUInt32LE(90016, 12);
+      new Float32Array(tile.buffer, tile.byteOffset + 16, 22500).fill(value);
+      blocks.set(value, tile);
+    }
+    return route.fulfill({
+      body: blocks.get(value),
+      headers: { "access-control-allow-origin": "*" },
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("./?layer=ridge&t=2023-01-09T23:00Z&alt=5000");
+  await expect(page.locator(".cached .ready")).toHaveCount(1, {
+    timeout: 12000,
+  });
+  await expect(page.getByLabel("Wind altitude")).toHaveValue("5000");
+  const first = requests;
+  await page.getByLabel("Wind altitude").selectOption("4000");
+  await expect(page).toHaveURL(/alt=4000/);
+  await page.locator("canvas").click({ position: { x: 180, y: 275 } });
+  await expect(page.locator(".profile b")).toHaveCount(6);
+  await expect(page.locator(".profile .chosen")).toContainText("11.2 mph");
+  expect(requests).toBe(first);
+  await page.getByLabel("Next hour").click();
+  await expect(page.getByLabel("UTC date")).toHaveValue("2023-01-10");
+  await expect(page.getByLabel("UTC time")).toHaveValue("0");
+  await page.locator(".layer").click();
+  await page.locator(".options").getByText("Boundary layer top").click();
+  await expect(page.locator(".status")).toHaveCount(0);
+  await page.locator("canvas").click({ position: { x: 180, y: 275 } });
+  await expect(page.locator(".reading")).toContainText("2625 ft");
+  await page.getByLabel("UTC time").selectOption("13");
+  await page.locator(".layer").click();
+  await page.locator(".options").getByText("500 mb height anomaly").click();
+  await expect(page.getByLabel("UTC time")).toHaveValue("12");
+  await expect(page.getByLabel("Six-hour timeline")).toBeVisible();
+});

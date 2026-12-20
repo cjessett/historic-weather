@@ -704,3 +704,54 @@ dialog a {
   color: var(--teal);
   padding: 0 6px;
 }
+.altitude {
+  position: absolute;
+  top: calc(var(--g) + 96px);
+  left: var(--g);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 9px;
+  font-weight: 600;
+}
+.altitude select {
+  color: var(--teal);
+  height: 32px;
+}
+.hourmarks {
+  display: flex;
+  justify-content: space-between;
+  color: #536d7c;
+  font-size: 10px;
+  margin: 3px 0 9px;
+}
+.profile {
+  display: grid;
+  margin-top: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.profile > span {
+  display: flex;
+  gap: 14px;
+  padding: 4px;
+  justify-content: space-between;
+  border-radius: 4px;
+}
+@media (max-width: 830px) {
+  .altitude {
+    top: 143px;
+  }
+}
+@media (max-height: 520px) {
+  .altitude {
+    top: 66px;
+  }
+  .profile {
+    grid-template-columns: 1fr 1fr;
+  }
+  .reading {
+    bottom: 70px;
+  }
+}

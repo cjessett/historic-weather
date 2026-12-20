@@ -8,11 +8,17 @@ Explore the weather over the Northeast Pacific and North America from January 20
 - [6-hour precipitation](https://cjessett.github.io/historic-weather/?layer=rain6&t=2023-01-09T18:00Z) and [24-hour precipitation](https://cjessett.github.io/historic-weather/?layer=rain24&t=2023-01-09T18:00Z) are rolling ERA5 totals, including the water equivalent of snow. [PARDIG](https://cjessett.github.io/historic-weather/?layer=pardig&t=2023-01-09T18:00Z) gives a separate instantaneous precipitation estimate.
 - [10 m wind](https://cjessett.github.io/historic-weather/?layer=wind&t=2023-01-09T18:00Z) uses ERA5 across the full region. [California wind](https://cjessett.github.io/historic-weather/?layer=hrrr&t=2023-01-09T18:00Z) uses 3 km HRRR analyses from late August 2016. Arrows point downwind. The point inspector reports where wind comes from.
 
-Tap a location for a reading. Drag or pinch the map. Use the date picker, week controls, timeline, arrow keys and space bar. Playback advances in six-hour steps and loops over the seven-day window. Speed controls dwell time after each frame loads. The Share button copies the date, source, center, zoom and units.
+## Santa Barbara and Ojai
+
+- [Ridge winds at 4,000 ft](https://cjessett.github.io/historic-weather/?layer=ridge&alt=4000&t=2026-12-06T19:00Z) opens December 6 at 11 AM Pacific. Select 3,000, 4,000, 5,000, 6,500, 8,000 or 10,000 ft above sea level. Tap for all six levels. Gray cells have no usable above-terrain estimate.
+- [Boundary layer top](https://cjessett.github.io/historic-weather/?layer=mix&t=2026-12-06T19:00Z) shows model terrain plus boundary layer depth above sea level. Use this as a mixing estimate when comparing flights. It does not predict the altitude a paraglider will reach.
+- HRRR uses hourly UTC slots. Choose a day and scrub its 24 hours. The same seven date buttons span the playback loop. Switching to ERA5 or PARDIG rounds down to the preceding six-hour slot. HRRR pressure profiles have archive gaps. An initial wind profile uses 78 small tile requests. Changing altitude reuses the same frame.
+
+Tap a location for a reading. Drag or pinch the map. Use the date picker, week controls, timeline, arrow keys and space bar. Playback advances in hourly HRRR or six-hour global steps and loops over the seven-day window. Speed controls dwell time after each frame loads. The Share button copies the date, source, center, zoom and units.
 
 ## Faster playback
 
-Open the info button to change **Preload nearby frames**. The default buffers eight six-hour steps before and after the selection on the current layer. Teal marks beneath the slider show which frames are ready. Near archive boundaries the window is shorter.
+Open the info button to change **Preload nearby frames**. The default buffers eight time steps before and after the selection on the current layer. Teal marks beneath the slider show which frames are ready. Near archive boundaries the window is shorter.
 
 Choose **All ERA5** to warm height, 10 m wind and both precipitation totals together. This can transfer hundreds of MB. HRRR and PARDIG preload separately when selected. **Low data** disables background neighbors and keeps the next playback frame. It is the initial setting when the browser reports data saver. Your choice stays on this browser. Up to 100 MB of compressed grid data is kept locally when browser storage is available. Clearing site data removes it.
 

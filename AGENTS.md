@@ -22,6 +22,10 @@ The canonical project is [cjessett/historic-weather](https://github.com/cjessett
 4. Run `npm test`, `npm run build`, then `npm run smoke`. Install Chromium once as described in README. Set CHROME_PATH to an installed browser executable if needed. Use `npm run format` on edited frontend/test files and inspect the diff. Call out external network checks separately from fixture tests.
 5. Commit by concern. Include the reason, touched data contracts, test evidence and any remaining limits. Update docs for changes to source coverage, storage, cost or the release path. Keep dist, raw downloads and tokens out of Git.
 
+## Regional checks
+
+Open the two December 6 links in README. Check the UTC hour, local time, terrain mask, profile and mixing height. Change altitude and verify that the map stays put, the copied URL includes alt, and switching altitude needs no fresh grid requests. Check the 23Z to 00Z transition and switch back to ERA5. The fixed numerical references are in docs/DATA.md.
+
 ## Release and recovery
 
 - Pull requests run checks. Main pushes that change application files run the same checks, upload the tested dist directory and deploy it to github-pages with OIDC. A push limited to docs, root Markdown or the workflow file is excluded. Use [Run workflow](https://github.com/cjessett/historic-weather/actions/workflows/pages.yml) on main for a manual release.

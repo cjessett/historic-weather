@@ -1,4 +1,4 @@
-import { type Grid, bundled } from "./archive.ts";
+import { regional, type Grid, bundled } from "./archive.ts";
 import { type Target } from "./window.ts";
 
 const reader = new Worker(new URL("./reader.ts", import.meta.url), {
@@ -32,7 +32,7 @@ function pump() {
       Array.from(running.keys()).some((k) => k.startsWith("rain"))
     )
       continue;
-    if ((layer === "pardig" || layer === "hrrr") && running.size) continue;
+    if ((layer === "pardig" || regional(layer)) && running.size) continue;
     const id = ++serial;
     running.set(key, id);
     reader.postMessage({
@@ -42,7 +42,7 @@ function pump() {
       final,
       base: new URL("./", location.href).href,
     });
-    if (layer === "pardig" || layer === "hrrr") return;
+    if (layer === "pardig" || regional(layer)) return;
   }
 }
 reader.onmessage = ({ data }) => {
@@ -102,7 +102,7 @@ export function schedule(
     if (bundled(active.layer, active.t)) pump();
     else timer = window.setTimeout(pump, 65);
   } else {
-    limit = active.layer === "pardig" || active.layer === "hrrr" ? 1 : 3;
+    limit = active.layer === "pardig" || regional(active.layer) ? 1 : 3;
     if (priority > 1 && !fields.has(plan[1].key) && !running.has(plan[1].key)) {
       for (const k of running.keys()) cancel(k);
       pump();

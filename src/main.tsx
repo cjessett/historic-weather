@@ -25,6 +25,10 @@ import {
   DEMO,
   START,
   STEP,
+  altitudes,
+  cadence,
+  regional,
+  sliceWind,
   HOUR,
   latest,
   type Layer,
@@ -32,6 +36,8 @@ import {
 } from "./archive.ts";
 import {
   defaults,
+  localLayer,
+  localView,
   west,
   draw,
   frame,
@@ -55,16 +61,17 @@ const clamp = (v: number, min: number, max: number) =>
 const initLayer: Layer = Object.hasOwn(layers, qs.get("layer") || "")
   ? (qs.get("layer") as Layer)
   : "height";
-const defaultCenter = (l: Layer) => (l === "hrrr" ? west : defaults);
+const defaultCenter = (l: Layer) =>
+  localLayer(l) ? localView : l === "hrrr" ? west : defaults;
 const timeText = (t: number) => new Date(t).toISOString();
 const dateText = (t: number) => timeText(t).slice(0, 10);
 const day = (t: number) => Math.floor(t / 86400000) * 86400000;
 const requested = Date.parse(qs.get("t") || "");
 const linkedTime = Number.isFinite(requested)
   ? clamp(
-      Math.floor(requested / STEP) * STEP,
+      Math.floor(requested / cadence(initLayer)) * cadence(initLayer),
       START,
-      Math.floor(Date.now() / STEP) * STEP,
+      Math.floor(Date.now() / cadence(initLayer)) * cadence(initLayer),
     )
   : undefined;
 const dayName = (t: number, long = false) =>
@@ -92,12 +99,18 @@ const at = defaultCenter(initLayer);
 const initView = {
   lon: clamp(numberParam("x", at.lon), -180, -60),
   lat: clamp(numberParam("y", at.lat), 15, 75),
-  k: clamp(numberParam("z", 1), 1, 12),
+  k: clamp(numberParam("z", at.k), 1, 12),
 };
 const opts = Object.keys(layers) as Layer[];
 
 const sourceIcon = (l: Layer) =>
-  windLayer(l) ? <Wind /> : l === "height" ? <Layers /> : <CloudRain />;
+  windLayer(l) ? (
+    <Wind />
+  ) : l === "height" || l === "mix" ? (
+    <Layers />
+  ) : (
+    <CloudRain />
+  );
 const prepared = new Map<Grid, ReturnType<typeof frame>>();
 function renderGrid(grid: Grid, l: Layer) {
   const cached = prepared.get(grid);
@@ -127,6 +140,14 @@ const estimatedLimits = {
   final: 0,
 };
 
+function lastSlot(layer: Layer, limits: Limits) {
+  return regional(layer)
+    ? Math.min(
+        day(limits.last) + 23 * HOUR,
+        Math.floor(Date.now() / HOUR) * HOUR,
+      )
+    : limits.last;
+}
 function App() {
   const [limits, setLimits] = useState<Limits>();
   useEffect(() => {
@@ -140,7 +161,7 @@ function App() {
 
   // Dated links can load immediately. Otherwise wait for the archive before
   // requesting a field so we never flash a different day or download it twice.
-  const initialTime = linkedTime ?? limits?.last;
+  const initialTime = linkedTime ?? (limits && lastSlot(initLayer, limits));
   if (initialTime === undefined)
     return (
       <main>
@@ -164,6 +185,10 @@ function Viewer({
   initialTime: number;
   limits: Limits;
 }) {
+  const [feet, setFeet] = useState(() => {
+    const ft = numberParam("alt", 4000);
+    return altitudes.includes(ft) ? ft : 4000;
+  });
   const cameraRef = useRef(initView);
   const canvas = useRef<HTMLCanvasElement>(null),
     info = useRef<HTMLDialogElement>(null);
@@ -189,15 +214,25 @@ function Viewer({
   const key = l + t,
     grid = fields.get(key) ?? null;
   const error = failure.key === key ? failure.reason : "";
-  const min =
-    l === "hrrr"
-      ? Date.UTC(2016, 7, 24)
-      : l === "pardig"
-        ? START + 2 * STEP
-        : START;
-  const max = limits.last;
-  const start = clamp(first, min, max - 27 * STEP);
-  const current = useMemo(() => (grid ? renderGrid(grid, l) : null), [grid, l]);
+  const hourly = regional(l),
+    stride = cadence(l);
+  const min = hourly
+    ? Date.UTC(2016, 7, 24)
+    : l === "pardig"
+      ? START + 2 * STEP
+      : START;
+  const max = lastSlot(l, limits);
+  const start = clamp(first, min, day(max) - 6 * 24 * HOUR);
+  const origin = hourly ? day(t) : start;
+  const slots = hourly ? 24 : 28;
+  const display = useMemo(
+    () => (grid && l === "ridge" ? sliceWind(grid, feet) : grid),
+    [grid, l, feet],
+  );
+  const current = useMemo(
+    () => (display ? renderGrid(display, l) : null),
+    [display, l],
+  );
   const colors = palette(l);
   const jump = (time: number, recenter = false) => {
     play(false);
@@ -205,11 +240,15 @@ function Viewer({
     setProbe(null);
     const next = clamp(time, min, max);
     setT(next);
-    if (recenter || next < start || next > start + 27 * STEP)
+    if (recenter || next < start || next >= start + 28 * STEP)
       windowStart(day(next) - 12 * STEP);
   };
   function choose(layer: Layer) {
-    if ((layer === "hrrr") !== (l === "hrrr")) setV(defaultCenter(layer));
+    if (defaultCenter(layer) !== defaultCenter(l)) setV(defaultCenter(layer));
+    const normalized = Math.floor(t / cadence(layer)) * cadence(layer);
+    setT(normalized);
+    if (regional(layer) !== regional(l))
+      windowStart(day(normalized) - 12 * STEP);
     setMenu(false);
     play(false);
     setProbe(null);
@@ -223,7 +262,8 @@ function Viewer({
     observer.observe(canvas.current!);
     return () => observer.disconnect();
   }, []);
-  const next = t >= start + 27 * STEP ? start : t + STEP;
+  const next =
+    t + stride > Math.min(max, start + 28 * STEP - stride) ? start : t + stride;
   const upcoming = fields.get(l + next);
   useEffect(() => {
     if (t < min || t > max) {
@@ -269,10 +309,10 @@ function Viewer({
     grid,
   ]);
   useEffect(() => {
-    if (!grid || mode === "low") return;
+    if (!grid || mode === "low" || l === "ridge") return;
     const neighbors = [
-      playing ? next : t + direction.current * STEP,
-      t - direction.current * STEP,
+      playing ? next : t + direction.current * stride,
+      t - direction.current * stride,
     ];
     const id = window.setTimeout(() => {
       for (const time of neighbors) {
@@ -325,8 +365,8 @@ function Viewer({
         setMenu(false);
         setProbe(null);
       }
-      if (e.key === "ArrowLeft") jump(t - STEP);
-      if (e.key === "ArrowRight") jump(t + STEP);
+      if (e.key === "ArrowLeft") jump(t - stride);
+      if (e.key === "ArrowRight") jump(t + stride);
       if (
         e.code === "Space" &&
         (e.target as HTMLElement).tagName !== "BUTTON"
@@ -346,6 +386,7 @@ function Viewer({
         el.clientHeight,
         view,
         l === "hrrr",
+        localLayer(l),
       );
     setV({ ...view, lat, lon });
     setProbe(null);
@@ -364,6 +405,7 @@ function Viewer({
         el.clientHeight,
         cameraRef.current,
         l === "hrrr",
+        localLayer(l),
       );
     }
     function magnify(f: number, x: number, y: number) {
@@ -447,6 +489,7 @@ function Viewer({
       new URLSearchParams({
         t: timeText(t).slice(0, 16) + "Z",
         layer: l,
+        ...(l === "ridge" ? { alt: String(feet) } : {}),
         x: v.lon.toFixed(3),
         y: v.lat.toFixed(3),
         z: v.k.toFixed(2),
@@ -469,6 +512,7 @@ function Viewer({
         canvas.current.clientHeight,
         v,
         l === "hrrr",
+        localLayer(l),
       )
     : null;
   return (
@@ -535,14 +579,28 @@ function Viewer({
             <div className="source">
               {layers[l][1]}
               {l === "height" ? "  ·  1990–2019 normal" : ""}
-              {limits.final > 0 &&
-              t > limits.final &&
-              !["pardig", "hrrr"].includes(l)
+              {limits.final > 0 && t > limits.final && !hourly && l !== "pardig"
                 ? "  ·  Preliminary"
                 : ""}
             </div>
           )}
         </div>
+        {l === "ridge" && !menu && (
+          <label className="altitude card">
+            Altitude
+            <select
+              value={feet}
+              aria-label="Wind altitude"
+              onChange={(e) => setFeet(Number(e.target.value))}
+            >
+              {altitudes.map((ft) => (
+                <option key={ft} value={ft}>
+                  {ft.toLocaleString("en-US")} ft MSL
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="calendar card">
           <label>
             <CalendarDays />
@@ -569,7 +627,10 @@ function Viewer({
             value={new Date(t).getUTCHours()}
             onChange={(e) => jump(day(t) + Number(e.target.value) * HOUR)}
           >
-            {[0, 6, 12, 18].map((k) => (
+            {(hourly
+              ? Array.from({ length: 24 }, (_, i) => i)
+              : [0, 6, 12, 18]
+            ).map((k) => (
               <option
                 key={k}
                 value={k}
@@ -607,7 +668,18 @@ function Viewer({
             <button className="reading card" onClick={() => setProbe(null)}>
               <span>
                 {probe[1].toFixed(2)}°N {(-probe[0]).toFixed(2)}°W
-                <strong>{detail(grid, l, ...probe, us)}</strong>
+                {l === "ridge" ? (
+                  <span className="profile">
+                    {[...altitudes].reverse().map((ft) => (
+                      <span key={ft} className={ft === feet ? "chosen" : ""}>
+                        <b>{ft.toLocaleString("en-US")} ft</b>
+                        {detail(sliceWind(grid, ft), l, ...probe, us)}
+                      </span>
+                    ))}
+                  </span>
+                ) : (
+                  <strong>{detail(grid, l, ...probe, us)}</strong>
+                )}
               </span>
               <X />
             </button>
@@ -645,7 +717,9 @@ function Viewer({
             ) : (
               <>
                 <i />
-                Loading {layers[l][1].split(" •")[0]}…
+                {l === "ridge"
+                  ? "Loading six wind levels…"
+                  : "Loading " + layers[l][1].split(" •")[0] + "…"}
               </>
             )}
           </div>
@@ -654,15 +728,21 @@ function Viewer({
           <div className="caption">
             {l === "height"
               ? "Height anomaly (m)  ·  Contours in dam"
-              : windLayer(l)
-                ? "Wind speed (" + units(l, us) + ")  ·  Arrows point downwind"
-                : l === "pardig"
-                  ? "Precipitation rate (" + units(l, us) + ")"
-                  : "Precipitation (" +
-                    units(l, us) +
-                    ")  ·  Past " +
-                    (l === "rain6" ? 6 : 24) +
-                    " hours"}
+              : l === "mix"
+                ? "Mixing top (" + units(l, us) + " MSL) · Thermal proxy"
+                : l === "ridge"
+                  ? "Wind (" + units(l, us) + ") · Gray = terrain or missing"
+                  : windLayer(l)
+                    ? "Wind speed (" +
+                      units(l, us) +
+                      ")  ·  Arrows point downwind"
+                    : l === "pardig"
+                      ? "Precipitation rate (" + units(l, us) + ")"
+                      : "Precipitation (" +
+                        units(l, us) +
+                        ")  ·  Past " +
+                        (l === "rain6" ? 6 : 24) +
+                        " hours"}
           </div>
           <div className="ramp">
             {colors.colors.map((color) => (
@@ -690,9 +770,9 @@ function Viewer({
       <footer>
         <div className="transport">
           <button
-            aria-label="Previous six hours"
+            aria-label={hourly ? "Previous hour" : "Previous six hours"}
             disabled={t <= min}
-            onClick={() => jump(t - STEP)}
+            onClick={() => jump(t - stride)}
           >
             <ChevronLeft />
           </button>
@@ -705,9 +785,9 @@ function Viewer({
             {playing ? <Pause /> : <Play />}
           </button>
           <button
-            aria-label="Next six hours"
+            aria-label={hourly ? "Next hour" : "Next six hours"}
             disabled={t >= max}
-            onClick={() => jump(t + STEP)}
+            onClick={() => jump(t + stride)}
           >
             <ChevronRight />
           </button>
@@ -733,18 +813,25 @@ function Viewer({
               ),
             )}
           </div>
+          {hourly && (
+            <div className="hourmarks">
+              {["00Z", "06Z", "12Z", "18Z", "23Z"].map((label) => (
+                <span key={label}>{label}</span>
+              ))}
+            </div>
+          )}
           <input
-            aria-label="Six-hour timeline"
+            aria-label={hourly ? "Hourly timeline" : "Six-hour timeline"}
             type="range"
             min={0}
-            max={27}
+            max={slots - 1}
             step={1}
-            value={(t - start) / STEP}
-            onChange={(e) => jump(start + Number(e.target.value) * STEP)}
+            value={(t - origin) / stride}
+            onChange={(e) => jump(origin + Number(e.target.value) * stride)}
             style={{
               background:
                 "linear-gradient(to right,#047b78 " +
-                ((t - start) / STEP / 27) * 100 +
+                ((t - origin) / stride / (slots - 1)) * 100 +
                 "%,#dbe4eb 0)",
             }}
           />
@@ -753,10 +840,10 @@ function Viewer({
             aria-label="Buffered frames"
             title="Teal marks show frames ready to view"
           >
-            {Array.from({ length: 28 }, (_, i) => (
+            {Array.from({ length: slots }, (_, i) => (
               <i
                 key={i}
-                className={fields.has(l + (start + i * STEP)) ? "ready" : ""}
+                className={fields.has(l + (origin + i * stride)) ? "ready" : ""}
               />
             ))}
           </div>
@@ -807,9 +894,10 @@ function Viewer({
           </select>
         </label>
         <p>
-          Teal marks under the timeline show ready frames. Each side spans two
-          days. Loading all ERA5 layers includes 6-hour and 24-hour
-          precipitation and can use hundreds of MB. Choose low data on cellular.
+          Teal marks under the timeline show ready frames. Each side spans eight
+          hours for HRRR or two days for other layers. Loading all ERA5 layers
+          includes 6-hour and 24-hour precipitation and can use hundreds of MB.
+          Choose low data on cellular.
         </p>
         <p>
           Explore the Northeast Pacific and North America since 2016. The date
@@ -839,8 +927,11 @@ function Viewer({
           </a>{" "}
           is an experimental instantaneous precipitation rate. NOAA{" "}
           <a href="https://mesowest.utah.edu/html/hrrr/">HRRR</a> provides
-          California wind from late August 2016. Regional wind opens a closer
-          view.
+          hourly California winds. Ridge winds interpolate vectors at fixed
+          heights above sea level around Santa Barbara and Ojai. Gray cells lack
+          a valid above-terrain wind. Tap for a profile. The boundary layer top
+          adds model terrain to mixing depth. Actual climbs can differ. Hourly
+          views share the ERA5 archive end date. Some dates lack HRRR profiles.
         </p>
         <p>
           Playback can use substantial mobile data. Missing frames pause

@@ -75,7 +75,7 @@ test("Blosc byte window and shuffled split streams decode just the requested byt
 
 import { targets } from "../src/window.ts";
 test("buffer tracks direction, both two-day edges, and exact playback priority", () => {
-  for (const layer of ["wind", "rain6", "rain24", "height", "pardig", "hrrr"]) {
+  for (const layer of ["wind", "rain6", "rain24", "height", "pardig"]) {
     const plan = targets(layer, DEMO, 0, DEMO + 20 * STEP, -1, "active");
     assert.equal(plan.length, 17);
     assert.deepEqual(
@@ -99,4 +99,44 @@ test("buffer tracks direction, both two-day edges, and exact playback priority",
     targets("wind", DEMO, 0, Infinity, 1, "low", DEMO + STEP).length,
     2,
   );
+});
+
+import {
+  HOUR,
+  interpolateWind,
+  mixingTop,
+  sliceWind,
+  altitudes,
+} from "../src/archive.ts";
+test("hourly HRRR buffers never request ERA5 at partial slots", () => {
+  for (const l of ["hrrr", "ridge", "mix"]) {
+    const plan = targets(l, DEMO, 0, Infinity, 1, "all");
+    assert.equal(plan.length, 17);
+    assert.equal(plan[1].t, DEMO + HOUR);
+    assert.equal(plan.at(-1).t, DEMO - 8 * HOUR);
+    assert.ok(plan.every((x) => x.layer === l));
+  }
+});
+test("winds are height-interpolated as vectors above terrain before rotation", () => {
+  const p = [
+    { z: 760, u: 1, v: 2 },
+    { z: 700, u: 99, v: 99 },
+    { z: 1000, u: 3, v: 4 },
+    { z: 1500, u: -3, v: 8 },
+  ];
+  assert.deepEqual(interpolateWind(880, 750, p, 0), [2, 3]);
+  assert.deepEqual(interpolateWind(1250, 750, p, 0), [0, 6]);
+  assert.ok(Math.abs(interpolateWind(1250, 750, p, Math.PI / 2)[0] - 6) < 1e-6);
+  for (const z of [600, 751, 1600])
+    assert.ok(Number.isNaN(interpolateWind(z, 750, p, 0)[0]));
+  assert.equal(mixingTop(850, 610), 1460);
+  assert.ok(Number.isNaN(mixingTop(400, -9999)));
+  const g = {
+    w: 1,
+    h: 1,
+    planes: 6,
+    a: Float32Array.from(altitudes),
+    b: new Float32Array(6),
+  };
+  assert.equal(sliceWind(g, 6500).a[0], 6500);
 });
